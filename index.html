@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rapport des mines V2</title>
+<meta name="claude:search" content="Générateur de rapport de mines pour le jeu Les Royaumes Renaissants. On colle les données du jeu, on ajuste salaires et prix, et la page produit un rapport BBCode à copier sur le forum.">
+<style>
+:root{--bg:#eef0ec;--fg:#1f2a24;--box:#fff;--line:#9aa79d;--or:#7a5a0c}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#161c19;--fg:#e4e9e4;--box:#202925;--line:#56655b;--or:#e0b44c}}
+body{background:var(--bg);color:var(--fg);font:16px/1.5 Georgia,serif;max-width:46rem;margin:auto;padding:1rem}
+h1{color:var(--or);border-bottom:3px double var(--line)}
+textarea,input,button{font:inherit;background:var(--box);color:var(--fg);border:1px solid var(--line);padding:.4rem;box-sizing:border-box}
+textarea{width:100%;height:14rem;font:13px/1.4 monospace}
+label{display:inline-block;margin:0 .8rem .6rem 0}input{width:5rem}
+button{cursor:pointer;margin:.4rem .4rem .8rem 0;font-weight:bold}
+#msg{color:var(--or)}
+</style>
+</head>
+<body>
+<h1>Rapport des mines V2</h1>
+<p>Collez la liste des mines et leurs tableaux (heures, production, ressources), puis générez.</p>
+<textarea id="in" aria-label="Données brutes"></textarea>
+<div>
+<p><label>Rapport établi par <input id="who" type="text" value="Romathel" autocomplete="off" style="width:16rem"></label></p>
+<p>Salaire par type de mine (deniers/h)</p>
+<label>Or <input id="s_or" type="number" value="70"></label>
+<label>Fer <input id="s_fer" type="number" value="70"></label>
+<label>Pierre <input id="s_pierre" type="number" value="70"></label>
+<label>Argile <input id="s_argile" type="number" value="70"></label>
+<p>Prix</p>
+<label>Pierre (écus) <input id="pi" type="number" value="14"></label>
+<label>Fer (écus) <input id="fe" type="number" step="0.01" value="19.70"></label>
+<label>Argile (écus) <input id="ar" type="number" value="4"></label>
+</div>
+<button id="go">Générer le rapport</button><button id="cp">Copier le BBCode</button>
+<p id="msg" role="status"></p>
+<textarea id="out" aria-label="BBCode"></textarea>
+<script>
+const $=i=>document.getElementById(i);
+const num=s=>parseFloat(String(s).replace(/\s/g,'').replace(',','.'))||0;
+const r2=n=>Math.round(n*100)/100||0;
+const fmt=n=>{const v=r2(n),d=Number.isInteger(v)?0:2;return v.toLocaleString('fr-FR',{minimumFractionDigits:d,maximumFractionDigits:2}).replace(/[\u202f\u00a0]/g,' ')};
+const sign=n=>(r2(n)>0?'+':'')+fmt(n);
+const frd=d=>d.split('-').reverse().join('/');
+
+const CITY={23:'Argonne / Reims',36:'Troyes / Tonnerre',14:'Clermont / Compiègne',25:'Sainte Ménéhould',19:'Varennes / Reims',29:'Conflans / Troyes',40:'Langres',16:'Sainte Ménéhould / Compiègne',54:'Troyes'};
+const place=n=>(CITY[n]?CITY[n]+' ':'')+'(nœud '+n+')';
+function parse(t){
+  const re=/^\s*Mine\s+(\d+)\s*:\s*(.+?)\s+-\s+N(?:oe|œ)ud\s+(\d+)\s*$/gm;
+  const hits=[...t.matchAll(re)],mines={};
+  hits.forEach((h,i)=>{
+    const chunk=t.slice(h.index+h[0].length,i+1<hits.length?hits[i+1].index:t.length);
+    const m=mines[h[1]]||(mines[h[1]]={type:h[2],node:h[3],closed:false,h:{},p:{},r:{},ep:0,ef:0});
+    if(/FERM[EÉ]E/.test(chunk))m.closed=true;
+    const e=chunk.match(/Entretien normal\s*\(\s*(\d+)\s*qtx de pierre et\s*(\d+)\s*kg de fer/);
+    if(e){m.ep=+e[1];m.ef=+e[2]}
+    const lv=chunk.match(/Niveau\s*:\s*(\d+)/);
+    if(lv)m.level=lv[1];
+    let mode='';
+    chunk.split('\n').forEach(l=>{
+      l=l.trim();
+      if(/^Nombre d.heures/.test(l))mode='h';
+      else if(/^Production des/.test(l))mode='p';
+      else if(/^Ressources consomm/.test(l))mode='r';
+      const d=l.match(/^(\d{4}-\d\d-\d\d)\s+(.+)$/);
+      if(!d||!mode)return;
+      if(mode==='r'){const v=d[2].split(/\s+/);m.r[d[1]]=[num(v[0]),num(v[1])]}
+      else m[mode][d[1]]=num(d[2]);
+    });
+  });
+  return Object.values(mines);
+}
+
+function report(){
+  const mines=parse($('in').value);
+  const dates=[...new Set(mines.flatMap(m=>Object.keys(m.h)))].sort();
+  if(!dates.length){$('msg').textContent="Aucune donnée d’heures reconnue. Collez la liste des mines et les tableaux complets.";$('out').value='';return}
+  const pay=k=>num(($('s_'+k)||$('s_or')).value),P=num($('pi').value),F=num($('fe').value),A=num($('ar').value);
+  const half=Math.floor(dates.length/2);
+  const T={val:0,cost:0,sal:0,ent:0,ep:0,ef:0},Q={},C=[0,0],groups={};
+  for(const m of mines){
+    const kind=/d.or/i.test(m.type)?'or':/fer/i.test(m.type)?'fer':/pierre/i.test(m.type)?'pierre':/argile/i.test(m.type)?'argile':'autre';
+    const worked=dates.some(d=>m.h[d]);
+    const x={m,kind,off:m.closed&&!worked,name:CITY[m.node]||'Nœud '+m.node,gain:-Infinity};
+    if(!x.off){
+      const sum=a=>a.reduce((s,d)=>s+(m.h[d]||0),0);
+      x.hours=sum(dates);
+      x.qty=dates.reduce((s,d)=>s+(m.p[d]||0),0);
+      x.val=x.qty*({or:1,fer:F,pierre:P,argile:A}[kind]||0);
+      x.sal=x.hours*pay(kind)/100;
+      let p=0,f=0;
+      dates.forEach(d=>{if(m.r[d]){p+=m.r[d][0];f+=m.r[d][1]}});
+      x.ent=p*P+f*F;x.gain=x.val-x.sal-x.ent;
+      const before=sum(dates.slice(0,half)),after=sum(dates.slice(-half));
+      x.trend=before?(after/before-1)*100:null;
+      Q[kind]=(Q[kind]||0)+x.qty;C[0]+=p;C[1]+=f;
+      T.val+=x.val;T.sal+=x.sal;T.ent+=x.ent;T.ep+=m.ep;T.ef+=m.ef;
+    }
+    (groups[kind]=groups[kind]||[]).push(x);
+  }
+  const kinds=[['or','OR','MINES D’OR','#B8860B'],['fer','FER','MINES DE FER','#696969'],['pierre','PIERRE','CARRIÈRES DE PIERRE','#8B5A2B'],['argile','ARGILE','MINES D’ARGILE','#A0422D'],['autre','AUTRES','AUTRES MINES','#333333']].filter(k=>groups[k[0]]);
+  kinds.forEach(k=>groups[k[0]].sort((a,b)=>a.off-b.off||b.gain-a.gain));
+  T.cost=T.sal+T.ent;
+  const gain=T.val-T.cost;
+  const col=(v,n)=>String(v).padStart(n);
+  const row=(a,b,c,d,e)=>a.padEnd(32)+b.padEnd(6)+col(c,10)+col(d,10)+col(e,11);
+  const tint=(v,val)=>r2(v)<0?'red':v<val*0.1?'orange':'green';
+
+  let o='[quote]\n[center][b][size=18]RAPPORT SUR LES MINES[/size][/b]\n[i]du '+frd(dates[0])+' au '+frd(dates[dates.length-1])+'[/i]'+($('who').value.trim()?'\nRapport établi par [b][char]'+$('who').value.trim()+'[/char][/b]':'')+'[/center]\n\n';
+  o+='[b][size=14]Vue d’ensemble[/size][/b]\n[code]\n'+row('Emplacement','Nœud','Production','Coûts','Bénéfice')+'\n';
+  for(const [k,label] of kinds){
+    o+=label+'\n';
+    for(const x of groups[k])o+=(x.off?row('  '+x.name,x.m.node,'fermée','',''):row('  '+x.name,x.m.node,fmt(x.val),fmt(x.sal+x.ent),sign(x.gain)))+'\n';
+  }
+  o+='-'.repeat(69)+'\n'+row('TOTAL (écus)','',fmt(T.val),fmt(T.cost),sign(gain))+'\n[/code]\n\n';
+  const green=t=>'[color=green][b]'+t+'[/b][/color]',red=t=>'[color=red][b]'+t+'[/b][/color]';
+  o+='[b][size=14]Comparatif production / consommation[/size][/b]\n';
+  [['or','Or',' écus',1,null],['fer','Fer',' kg',F,1],['pierre','Pierre',' qtx',P,0],['argile','Argile',' pains',A,null]].forEach(([k,l,u,price,i])=>{
+    const made=Q[k]||0,used=i===null?0:C[i],net=made-used;
+    const val=q=>k==='or'?'':' ('+fmt(q*price)+' écus)';
+    o+='\n[b]'+l+'[/b]\n[list]\n[*]Produit : '+green(fmt(made)+u)+val(made)+'\n';
+    if(i!==null)o+='[*]Consommé : '+red(fmt(used)+u)+val(used)+'\n[*]Solde : '+(r2(net)<0?red:green)(sign(net)+u)+(r2(net*price)?' ('+sign(net*price)+' écus)':'')+'\n';
+    o+='[/list]\n';
+  });
+  o+='\n';
+  o+='[b][size=14]Coûts[/size][/b]\n[list]\n[*]Salaires : '+red(fmt(T.sal)+' écus')+'\n[*]Entretien : '+red(fmt(T.ent)+' écus')+'\n[*]Total : '+red(fmt(T.cost)+' écus')+'\n[/list]\n\n[b][size=14]Bilan financier[/size][/b]\n[list]\n[*]Valeur produite : '+green(fmt(T.val)+' écus')+'\n[*]Coûts : '+red(fmt(T.cost)+' écus')+'\n[*]Bénéfice : '+(r2(gain)<0?red:green)(sign(gain)+' écus')+'\n[/list]\n\n';
+  o+='[b]Entretien à prévoir[/b]\n'+T.ep+' qtx de pierre et '+T.ef+' kg de fer ('+fmt(T.ep*P+T.ef*F)+' écus)\n';
+  for(const [k,,title,color] of kinds){
+    o+='\n[b][size=14][color='+color+']'+title+'[/color][/size][/b]\n';
+    for(const x of groups[k]){
+      const m=x.m;
+      o+='\n[b]'+x.name+'[/b] (nœud '+m.node+')'+(m.level?' · niveau '+m.level:'')+' · '+(m.closed?'FERMÉE':'OUVERTE')+'\n';
+      if(x.off)continue;
+      const unit={fer:' kg de minerai',pierre:' qtx',argile:' pains'}[k];
+      o+='Production '+fmt(x.val)+(unit?' ('+fmt(x.qty)+unit+')':'')+' - Coûts '+fmt(x.sal+x.ent)+' = [b]Bénéfice [color='+tint(x.gain,x.val)+']'+sign(x.gain)+'[/color][/b]\n';
+      o+='[i]Salaires '+fmt(x.sal)+' · Entretien '+fmt(x.ent)+'[/i]\n';
+      o+=fmt(x.hours)+' h'+(x.trend===null?'':' ('+sign(x.trend)+' % entre les '+half+' premiers et les '+half+' derniers jours)')+' · Entretien à faire : '+m.ep+' qtx de pierre, '+m.ef+' kg de fer\n';
+    }
+  }
+  const same=['or','fer','pierre','argile'].every(k=>pay(k)===pay('or'));
+  const wages=same?fmt(pay('or'))+' deniers par heure':['or','fer','pierre','argile'].map(k=>k+' '+fmt(pay(k))).join(', ')+' (deniers par heure)';
+  o+='\n[i]Montants en écus. Salaire retenu : '+wages+'. Prix : Pierre '+fmt(P)+', Fer '+fmt(F)+', Argile '+fmt(A)+' écus.[/i]\n[/quote]';
+  $('out').value=o;
+  $('msg').textContent=mines.length+' mines lues sur '+dates.length+' jours.';
+}
+$('go').onclick=report;
+$('cp').onclick=()=>{
+  const o=$('out');if(!o.value)return;
+  const done=()=>$('msg').textContent='BBCode copié.';
+  const old=()=>{o.select();document.execCommand('copy')?done():$('msg').textContent='Sélectionnez le texte et copiez-le à la main.'};
+  navigator.clipboard?navigator.clipboard.writeText(o.value).then(done,old):old();
+};
+</script>
+</body>
+</html>
